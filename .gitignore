@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+.private/*
+!.private/.htaccess
+storage/*
+!storage/.htaccess
+storage/sessions/
+uploads/*
+!uploads/.htaccess
+assets/images/gcash-payment-qr.jpg
+*.db
+*.sqlite
+*.sqlite3
