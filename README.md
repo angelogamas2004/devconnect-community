@@ -75,7 +75,24 @@ Keep this file outside the public repository and restrict access to it. The app 
 
 ## Vercel deployment
 
-Vercel can run PHP through its Container Runtime, but this application is not production-ready on Vercel without additional persistent storage. The app currently writes SQLite data, sessions, uploads, and rate-limit state to `APP_PRIVATE_ROOT`. Vercel container filesystems are read-only apart from temporary, instance-local storage, so this state would not reliably persist between requests or instances. Configure durable external database, session, upload, and rate-limit storage before serving real users; do not rely on SQLite or local container files.
+The repository includes a root `Dockerfile` for Vercel's Container Runtime (currently in Beta). In this deployment mode, the MySQL database stores application data, private files, sessions, and rate limits; do not use SQLite or container-local files for production data.
+
+1. In TiDB Cloud, create a MySQL-compatible database and run `database/schema.sql`, followed by `database/upgrade_student_community_feed.sql`. These scripts create the application and persistent-storage tables without importing local accounts or uploads.
+2. Import the GitHub repository into Vercel and set the project framework to **Container** if it is not detected automatically.
+3. Add these environment variables to Vercel (Production and Preview only if needed):
+   ```text
+   APP_PRIVATE_STORAGE=mysql
+   DEVCONNECT_DB_HOST=your-tidb-host
+   DEVCONNECT_DB_PORT=4000
+   DEVCONNECT_DB_NAME=test
+   DEVCONNECT_DB_USER=your-tidb-user
+   DEVCONNECT_DB_PASS=your-tidb-password
+   DEVCONNECT_DB_SSL_CA=/etc/ssl/certs/ca-certificates.crt
+   ```
+   Use the host, database, and account shown in TiDB's **Connect** panel; keep the password only in Vercel's encrypted environment-variable settings. The container enables PDO MySQL and validates the TLS certificate.
+4. Create the first administrator using the CLI-only `setup-admin.php` script with `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and the TiDB variables set in that process. Use a unique password of at least 16 characters; do not set it in the Vercel runtime environment.
+
+The private-file store uses TiDB rows, so uploaded images, videos, and admin files consume database storage. The TiDB instance is configured with a `$0` monthly spending limit; it may throttle when its included free quota is exhausted. Vercel Hobby includes monthly Container Runtime allowances and pauses deployments if those limits are exceeded rather than charging overages. Check both providers' current usage pages before inviting users.
 
 The GCash recipient number and QR are deliberately not seeded in the public source. After setting up a new installation, an administrator must configure the payment details in the admin settings before TF-students can submit payment proofs.
 
@@ -97,4 +114,4 @@ When upgrading an existing installation, the SQLite database is copied into the 
 
 These alerts are indicators, not proof of compromise, and do not detect every attack. They do not automatically block IP addresses. Review the hosting provider's access/error logs and use a maintained WAF for broader protection; confirm `REMOTE_ADDR` reflects the real client IP when the site is behind a proxy.
 
-For production, serve the application only over HTTPS, keep `APP_PRIVATE_ROOT` and database credentials outside the web root, and configure PHP's `upload_max_filesize` and `post_max_size` to no more than the application's 10 MB attachment limit.
+For production, serve the application only over HTTPS, keep database credentials in encrypted environment variables, and retain the configured PHP upload limits: `upload_max_filesize=25M` and `post_max_size=30M`.

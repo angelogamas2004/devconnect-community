@@ -1,0 +1,11 @@
+.git
+.private
+storage
+uploads
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+assets/images/gcash-payment-qr.jpg

@@ -34,6 +34,9 @@ $configuredValue = static function (string $devconnectKey, string $standardKey, 
 if (!defined('DB_HOST')) {
     define('DB_HOST', $configuredValue('DEVCONNECT_DB_HOST', 'DB_HOST'));
 }
+if (!defined('DB_PORT')) {
+    define('DB_PORT', $configuredValue('DEVCONNECT_DB_PORT', 'DB_PORT'));
+}
 if (!defined('DB_NAME')) {
     define('DB_NAME', $configuredValue('DEVCONNECT_DB_NAME', 'DB_NAME'));
 }
@@ -67,6 +70,16 @@ if (!defined('BASE_PATH')) {
 }
 
 $configuredPrivateRoot = getenv('APP_PRIVATE_ROOT');
+$privateStorageDriver = getenv('APP_PRIVATE_STORAGE');
+$privateStorageDriver = $privateStorageDriver === false || $privateStorageDriver === ''
+    ? 'filesystem'
+    : strtolower($privateStorageDriver);
+if (!in_array($privateStorageDriver, ['filesystem', 'mysql'], true)) {
+    throw new RuntimeException('APP_PRIVATE_STORAGE must be either filesystem or mysql.');
+}
+if (!defined('APP_PRIVATE_STORAGE_DRIVER')) {
+    define('APP_PRIVATE_STORAGE_DRIVER', $privateStorageDriver);
+}
 $documentRoot = (string) ($_SERVER['DOCUMENT_ROOT'] ?? '');
 $resolvedDocumentRoot = $documentRoot !== '' ? realpath($documentRoot) : false;
 $resolvedAppRoot = realpath(APP_ROOT);
@@ -82,7 +95,9 @@ if ($resolvedDocumentRoot !== false && $resolvedAppRoot !== false) {
 
 if (!defined('APP_PRIVATE_ROOT')) {
     $defaultPrivateRoot = $defaultPrivateParent . DIRECTORY_SEPARATOR . 'IT_support_private';
-    if ($isProduction) {
+    if ($privateStorageDriver === 'mysql') {
+        $defaultPrivateRoot = 'dbfs://private';
+    } elseif ($isProduction) {
         $defaultPrivateRoot = APP_ROOT . DIRECTORY_SEPARATOR . '.private';
     }
 

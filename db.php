@@ -3,6 +3,13 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/private-storage.php';
+
+if (private_storage_is_database() && !in_array('dbfs', stream_get_wrappers(), true)) {
+    if (!stream_wrapper_register('dbfs', DatabasePrivateStorageStream::class)) {
+        throw new RuntimeException('Unable to register persistent private storage.');
+    }
+}
 
 function get_db(): PDO
 {
@@ -12,9 +19,11 @@ function get_db(): PDO
         return $pdo;
     }
 
-    $privateDatabaseConfigPath = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'database.php';
     $privateDatabaseConfig = [];
-    if (is_file($privateDatabaseConfigPath)) {
+    $privateDatabaseConfigPath = private_storage_is_database()
+        ? null
+        : APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'database.php';
+    if ($privateDatabaseConfigPath !== null && is_file($privateDatabaseConfigPath)) {
         $loadedConfig = require $privateDatabaseConfigPath;
         if (!is_array($loadedConfig)) {
             throw new RuntimeException('Private database configuration must return an array.');
@@ -24,11 +33,12 @@ function get_db(): PDO
 
     $dsn = $privateDatabaseConfig['dsn'] ?? app_env('DEVCONNECT_DB_DSN', app_env('DB_DSN', DB_DSN));
     $mysqlHost = $privateDatabaseConfig['host'] ?? app_env('DEVCONNECT_DB_HOST', app_env('DB_HOST', DB_HOST));
+    $mysqlPort = $privateDatabaseConfig['port'] ?? app_env('DEVCONNECT_DB_PORT', app_env('DB_PORT', DB_PORT));
     $mysqlDatabase = $privateDatabaseConfig['name'] ?? app_env('DEVCONNECT_DB_NAME', app_env('DB_NAME', DB_NAME));
     $username = $privateDatabaseConfig['user'] ?? app_env('DEVCONNECT_DB_USER', app_env('DB_USER', DB_USER));
     $password = $privateDatabaseConfig['pass'] ?? app_env('DEVCONNECT_DB_PASS', app_env('DB_PASS', DB_PASS !== '' ? DB_PASS : null));
 
-    foreach (['dsn' => $dsn, 'host' => $mysqlHost, 'name' => $mysqlDatabase, 'user' => $username, 'pass' => $password] as $key => $value) {
+    foreach (['dsn' => $dsn, 'host' => $mysqlHost, 'port' => $mysqlPort, 'name' => $mysqlDatabase, 'user' => $username, 'pass' => $password] as $key => $value) {
         if ($value !== null && !is_string($value)) {
             throw new RuntimeException('Private database configuration values must be strings.');
         }
@@ -42,7 +52,10 @@ function get_db(): PDO
             throw new RuntimeException('MySQL credentials are incomplete. Configure user/pass in the private database.php file or set DB_USER and DB_PASS (or DEVCONNECT_DB_USER and DEVCONNECT_DB_PASS).');
         }
 
-        $dsn = 'mysql:host=' . $mysqlHost . ';dbname=' . $mysqlDatabase . ';charset=utf8mb4';
+        $dsn = 'mysql:host=' . $mysqlHost
+            . ($mysqlPort !== null && $mysqlPort !== '' ? ';port=' . $mysqlPort : '')
+            . ';dbname=' . $mysqlDatabase
+            . ';charset=utf8mb4';
     }
 
     if ($dsn !== null && strncasecmp($dsn, 'mysql:', 6) === 0) {
@@ -86,15 +99,31 @@ function get_db(): PDO
     }
 
     try {
+        $pdoOptions = [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+            PDO::ATTR_TIMEOUT => 10,
+        ];
+        if (strncasecmp($dsn, 'mysql:', 6) === 0) {
+            $sslCa = app_env('DEVCONNECT_DB_SSL_CA', app_env('DB_SSL_CA'));
+            if (private_storage_is_database() && $sslCa === null) {
+                throw new RuntimeException('DEVCONNECT_DB_SSL_CA must point to a trusted CA bundle for persistent MySQL storage.');
+            }
+            if ($sslCa !== null) {
+                if (!is_file($sslCa)) {
+                    throw new RuntimeException('DEVCONNECT_DB_SSL_CA does not point to a readable CA bundle.');
+                }
+                $pdoOptions[PDO::MYSQL_ATTR_SSL_CA] = $sslCa;
+                $pdoOptions[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
+            }
+        }
+
         $pdo = new PDO(
             $dsn,
             $username,
             $password,
-            [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                PDO::ATTR_EMULATE_PREPARES => false,
-            ]
+            $pdoOptions
         );
         if (strncasecmp($dsn, 'sqlite:', 7) === 0) {
             $pdo->exec('PRAGMA foreign_keys = ON');

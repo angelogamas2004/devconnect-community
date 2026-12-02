@@ -235,3 +235,32 @@ CREATE TABLE IF NOT EXISTS tf_payment_settings (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO tf_payment_settings (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS app_private_directories (
+    path VARCHAR(512) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (path)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS app_private_files (
+    path VARCHAR(512) NOT NULL,
+    content LONGBLOB NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (path)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS app_sessions (
+    session_id VARCHAR(128) NOT NULL,
+    session_data MEDIUMBLOB NOT NULL,
+    expires_at BIGINT UNSIGNED NOT NULL,
+    PRIMARY KEY (session_id),
+    KEY idx_app_sessions_expires (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS app_rate_limits (
+    bucket_key CHAR(64) NOT NULL,
+    attempts INT UNSIGNED NOT NULL DEFAULT 0,
+    window_started_at BIGINT UNSIGNED NOT NULL,
+    PRIMARY KEY (bucket_key),
+    KEY idx_app_rate_limits_window (window_started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

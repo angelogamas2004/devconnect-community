@@ -9,46 +9,48 @@ $privateRootPath = APP_PRIVATE_ROOT;
 $expectedProtectedPrivateRoot = APP_ROOT . DIRECTORY_SEPARATOR . '.private';
 $isProtectedPrivateRoot = strcasecmp(rtrim($privateRootPath, DIRECTORY_SEPARATOR), $expectedProtectedPrivateRoot) === 0;
 
-if ($isProtectedPrivateRoot) {
-    $protectionFile = $privateRootPath . DIRECTORY_SEPARATOR . '.htaccess';
-    $protectionRules = is_file($protectionFile) ? file_get_contents($protectionFile) : false;
+if (!private_storage_is_database()) {
+    if ($isProtectedPrivateRoot) {
+        $protectionFile = $privateRootPath . DIRECTORY_SEPARATOR . '.htaccess';
+        $protectionRules = is_file($protectionFile) ? file_get_contents($protectionFile) : false;
+        if (
+            $protectionRules === false
+            || !preg_match('/^\s*Require\s+all\s+denied\s*$/im', $protectionRules)
+        ) {
+            throw new RuntimeException('The private application directory must have an .htaccess file denying all web access.');
+        }
+    }
+
+    foreach ([
+        APP_PRIVATE_ROOT,
+        APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'sessions',
+        APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'uploads',
+    ] as $privateDirectory) {
+        if (!is_dir($privateDirectory) && !mkdir($privateDirectory, 0700, true) && !is_dir($privateDirectory)) {
+            throw new RuntimeException('Unable to create a private application data directory.');
+        }
+    }
+
+    $resolvedPrivateRoot = realpath(APP_PRIVATE_ROOT);
     if (
-        $protectionRules === false
-        || !preg_match('/^\s*Require\s+all\s+denied\s*$/im', $protectionRules)
+        $resolvedAppRoot === false
+        || $resolvedPrivateRoot === false
+        || (
+            strpos(strtolower($resolvedPrivateRoot . DIRECTORY_SEPARATOR), strtolower($resolvedAppRoot . DIRECTORY_SEPARATOR)) === 0
+            && !$isProtectedPrivateRoot
+        )
     ) {
-        throw new RuntimeException('The private application directory must have an .htaccess file denying all web access.');
+        throw new RuntimeException('APP_PRIVATE_ROOT must be outside the public application directory.');
     }
-}
 
-foreach ([
-    APP_PRIVATE_ROOT,
-    APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'sessions',
-    APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'uploads',
-] as $privateDirectory) {
-    if (!is_dir($privateDirectory) && !mkdir($privateDirectory, 0700, true) && !is_dir($privateDirectory)) {
-        throw new RuntimeException('Unable to create a private application data directory.');
-    }
-}
-
-$resolvedPrivateRoot = realpath(APP_PRIVATE_ROOT);
-if (
-   $resolvedAppRoot === false
-   || $resolvedPrivateRoot === false
-   || (
-       strpos(strtolower($resolvedPrivateRoot . DIRECTORY_SEPARATOR), strtolower($resolvedAppRoot . DIRECTORY_SEPARATOR)) === 0
-       && !$isProtectedPrivateRoot
-   )
-) {
-   throw new RuntimeException('APP_PRIVATE_ROOT must be outside the public application directory.');
-}
-
-$publicUploadDirectory = APP_ROOT . DIRECTORY_SEPARATOR . 'uploads';
-if (is_dir($publicUploadDirectory)) {
-    $publicUploadEntries = array_values(array_diff(scandir($publicUploadDirectory), ['.', '..', '.htaccess']));
-    if ($publicUploadEntries !== []) {
-        $legacyUploadDirectory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'legacy-uploads';
-        if (file_exists($legacyUploadDirectory) || !rename($publicUploadDirectory, $legacyUploadDirectory)) {
-            throw new RuntimeException('Unable to move legacy attachments out of the public directory.');
+    $publicUploadDirectory = APP_ROOT . DIRECTORY_SEPARATOR . 'uploads';
+    if (is_dir($publicUploadDirectory)) {
+        $publicUploadEntries = array_values(array_diff(scandir($publicUploadDirectory), ['.', '..', '.htaccess']));
+        if ($publicUploadEntries !== []) {
+            $legacyUploadDirectory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'legacy-uploads';
+            if (file_exists($legacyUploadDirectory) || !rename($publicUploadDirectory, $legacyUploadDirectory)) {
+                throw new RuntimeException('Unable to move legacy attachments out of the public directory.');
+            }
         }
     }
 }
@@ -63,7 +65,11 @@ if (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') {
 }
 
 if (session_status() === PHP_SESSION_NONE) {
-    session_save_path(APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'sessions');
+    if (private_storage_is_database()) {
+        session_set_save_handler(new DatabaseSessionHandler(), true);
+    } else {
+        session_save_path(APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'sessions');
+    }
     session_name('DEVCONNECT_SESSID');
     ini_set('session.use_strict_mode', '1');
     ini_set('session.use_only_cookies', '1');
@@ -184,6 +190,52 @@ function rate_limit_exceeded(string $key, int $limit = 5, int $windowSeconds = 6
 {
     if ($limit < 1 || $windowSeconds < 1) {
         throw new InvalidArgumentException('Rate-limit settings must be positive.');
+    }
+
+    if (private_storage_is_database()) {
+        $pdo = get_db();
+        $bucketKey = hash('sha256', $key . "\0" . (string) ($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
+        $now = time();
+        $pdo->beginTransaction();
+        try {
+            $insert = $pdo->prepare(
+                'INSERT IGNORE INTO app_rate_limits (bucket_key, attempts, window_started_at)
+                 VALUES (?, 0, ?)'
+            );
+            $insert->execute([$bucketKey, $now]);
+            $select = $pdo->prepare(
+                'SELECT attempts, window_started_at FROM app_rate_limits WHERE bucket_key = ? FOR UPDATE'
+            );
+            $select->execute([$bucketKey]);
+            $bucket = $select->fetch(PDO::FETCH_ASSOC);
+            if (!$bucket) {
+                throw new RuntimeException('Unable to read request rate limit data.');
+            }
+
+            $attempts = (int) $bucket['attempts'];
+            $windowStartedAt = (int) $bucket['window_started_at'];
+            if ($windowStartedAt + $windowSeconds <= $now) {
+                $attempts = 0;
+                $windowStartedAt = $now;
+            }
+            $isLimited = $attempts >= $limit;
+            if (!$isLimited) {
+                $attempts++;
+            }
+
+            $update = $pdo->prepare(
+                'UPDATE app_rate_limits SET attempts = ?, window_started_at = ? WHERE bucket_key = ?'
+            );
+            $update->execute([$attempts, $windowStartedAt, $bucketKey]);
+            $pdo->commit();
+
+            return $isLimited;
+        } catch (Throwable $exception) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $exception;
+        }
     }
 
     $rateLimitDirectory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'rate-limits';

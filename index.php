@@ -476,14 +476,8 @@ function delete_stored_attachment(string $storedPath): void
         $uploadDirectory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'uploads';
     }
 
-    $resolvedDirectory = realpath($uploadDirectory);
-    $resolvedFile = realpath($uploadDirectory . DIRECTORY_SEPARATOR . $fileName);
-    if (
-        $resolvedDirectory === false
-        || $resolvedFile === false
-        || strpos(strtolower($resolvedFile), strtolower($resolvedDirectory . DIRECTORY_SEPARATOR)) !== 0
-        || !is_file($resolvedFile)
-    ) {
+    $resolvedFile = private_storage_resolve_file($uploadDirectory, $fileName);
+    if ($resolvedFile === false) {
         return;
     }
 
@@ -1007,7 +1001,15 @@ function detect_file_mime_type(string $filePath): ?string
 {
     if (class_exists('finfo')) {
         $fileInfo = new finfo(FILEINFO_MIME_TYPE);
-        $mimeType = $fileInfo->file($filePath);
+        if (private_storage_is_database()) {
+            $contents = file_get_contents($filePath);
+            if ($contents === false) {
+                return null;
+            }
+            $mimeType = $fileInfo->buffer($contents);
+        } else {
+            $mimeType = $fileInfo->file($filePath);
+        }
         return is_string($mimeType) ? $mimeType : null;
     }
 
@@ -1054,7 +1056,7 @@ function store_private_image_upload(string $fieldName, string $directoryName): a
 
     $storedName = bin2hex(random_bytes(32)) . '.bin';
     $targetPath = $directory . DIRECTORY_SEPARATOR . $storedName;
-    if (!move_uploaded_file($file['tmp_name'], $targetPath)) {
+    if (!private_storage_save_uploaded_file($file['tmp_name'], $targetPath)) {
         throw new RuntimeException('Unable to save the image securely.');
     }
     if (!chmod($targetPath, 0600)) {
@@ -1077,14 +1079,8 @@ function output_private_image(string $directoryName, string $storedName, string 
     }
 
     $directory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . $directoryName;
-    $resolvedDirectory = realpath($directory);
-    $resolvedFile = realpath($directory . DIRECTORY_SEPARATOR . $storedName);
-    if (
-        $resolvedDirectory === false
-        || $resolvedFile === false
-        || strpos(strtolower($resolvedFile), strtolower($resolvedDirectory . DIRECTORY_SEPARATOR)) !== 0
-        || !is_file($resolvedFile)
-    ) {
+    $resolvedFile = private_storage_resolve_file($directory, $storedName);
+    if ($resolvedFile === false) {
         http_response_code(404);
         exit('Image not found.');
     }
@@ -1134,7 +1130,7 @@ function store_private_video_upload(string $fieldName, string $directoryName): a
 
     $storedName = bin2hex(random_bytes(32)) . '.bin';
     $targetPath = $directory . DIRECTORY_SEPARATOR . $storedName;
-    if (!move_uploaded_file($file['tmp_name'], $targetPath)) {
+    if (!private_storage_save_uploaded_file($file['tmp_name'], $targetPath)) {
         throw new RuntimeException('Unable to save the video securely.');
     }
     if (!chmod($targetPath, 0600)) {
@@ -1157,14 +1153,8 @@ function output_private_video(string $directoryName, string $storedName, string 
     }
 
     $directory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . $directoryName;
-    $resolvedDirectory = realpath($directory);
-    $resolvedFile = realpath($directory . DIRECTORY_SEPARATOR . $storedName);
-    if (
-        $resolvedDirectory === false
-        || $resolvedFile === false
-        || strpos(strtolower($resolvedFile), strtolower($resolvedDirectory . DIRECTORY_SEPARATOR)) !== 0
-        || !is_file($resolvedFile)
-    ) {
+    $resolvedFile = private_storage_resolve_file($directory, $storedName);
+    if ($resolvedFile === false) {
         http_response_code(404);
         exit('Video not found.');
     }
@@ -1258,6 +1248,27 @@ function file_manager_path(string $relativePath): string
     $root = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'file-manager';
     if (!is_dir($root) && !mkdir($root, 0700, true) && !is_dir($root)) {
         throw new RuntimeException('Unable to prepare private file-manager storage.');
+    }
+
+    if (private_storage_is_database()) {
+        $current = $root;
+        $relativePath = str_replace('\\', '/', $relativePath);
+        foreach ($relativePath === '' ? [] : explode('/', $relativePath) as $segment) {
+            if (
+                $segment === ''
+                || $segment === '.'
+                || $segment === '..'
+                || !preg_match('/^[A-Za-z0-9 _.-]{1,80}$/D', $segment)
+            ) {
+                throw new RuntimeException('The requested folder path is invalid.');
+            }
+            $current .= DIRECTORY_SEPARATOR . $segment;
+            if (!is_dir($current)) {
+                throw new RuntimeException('The requested folder was not found.');
+            }
+        }
+
+        return $current;
     }
 
     $resolvedPrivateRoot = realpath(APP_PRIVATE_ROOT);
@@ -1782,14 +1793,8 @@ if ($page === 'attachment') {
         $uploadDirectory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'uploads';
     }
 
-    $resolvedDirectory = realpath($uploadDirectory);
-    $resolvedFile = realpath($uploadDirectory . DIRECTORY_SEPARATOR . $fileName);
-    if (
-        $resolvedDirectory === false
-        || $resolvedFile === false
-        || strpos(strtolower($resolvedFile), strtolower($resolvedDirectory . DIRECTORY_SEPARATOR)) !== 0
-        || !is_file($resolvedFile)
-    ) {
+    $resolvedFile = private_storage_resolve_file($uploadDirectory, $fileName);
+    if ($resolvedFile === false) {
         http_response_code(404);
         exit('Attachment not found.');
     }
@@ -1820,9 +1825,8 @@ if ($page === 'file-manager' && isset($_GET['download'])) {
             throw new RuntimeException('The requested file was not found.');
         }
 
-        $filePath = $directory . DIRECTORY_SEPARATOR . $fileName;
-        $resolvedFile = realpath($filePath);
-        if ($resolvedFile === false || !is_file($resolvedFile) || is_link($filePath)) {
+        $resolvedFile = private_storage_resolve_file($directory, $fileName);
+        if ($resolvedFile === false) {
             throw new RuntimeException('The requested file was not found.');
         }
 
@@ -2800,7 +2804,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                     $storedName = bin2hex(random_bytes(32)) . '.bin';
                     $targetPath = $uploadDirectory . DIRECTORY_SEPARATOR . $storedName;
-                    if (!move_uploaded_file($file['tmp_name'], $targetPath)) {
+                    if (!private_storage_save_uploaded_file($file['tmp_name'], $targetPath)) {
                         throw new RuntimeException('Unable to save the attachment securely.');
                     }
                     chmod($targetPath, 0600);
@@ -3054,15 +3058,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $uploadDirectory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . 'uploads';
-                $resolvedUploadDirectory = realpath($uploadDirectory);
-                $resolvedAttachment = realpath($uploadDirectory . DIRECTORY_SEPARATOR . $attachmentPath);
-                if (
-                    $resolvedUploadDirectory === false
-                    || $resolvedAttachment === false
-                    || strpos(strtolower($resolvedAttachment), strtolower($resolvedUploadDirectory . DIRECTORY_SEPARATOR)) !== 0
-                    || !is_file($resolvedAttachment)
-                    || is_link($uploadDirectory . DIRECTORY_SEPARATOR . $attachmentPath)
-                ) {
+                $resolvedAttachment = private_storage_resolve_file($uploadDirectory, $attachmentPath);
+                if ($resolvedAttachment === false) {
                     throw new RuntimeException('The payment screenshot could not be found in private storage.');
                 }
 
@@ -3525,7 +3522,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $targetPath = $directory . DIRECTORY_SEPARATOR . $fileName;
-                if (file_exists($targetPath) || !move_uploaded_file($file['tmp_name'], $targetPath)) {
+                if (file_exists($targetPath) || !private_storage_save_uploaded_file($file['tmp_name'], $targetPath)) {
                     throw new RuntimeException('A file with that name already exists, or the file could not be saved.');
                 }
                 if (!chmod($targetPath, 0600)) {
