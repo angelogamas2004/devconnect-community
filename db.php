@@ -64,6 +64,10 @@ function get_db(): PDO
         }
     }
 
+    if ($dsn === null && private_storage_is_database()) {
+        throw new RuntimeException('MySQL database settings are required when APP_PRIVATE_STORAGE=mysql. Configure DEVCONNECT_DB_DSN or DEVCONNECT_DB_HOST, DEVCONNECT_DB_NAME, DEVCONNECT_DB_USER, and DEVCONNECT_DB_PASS.');
+    }
+
     if ($dsn === null) {
         $privateDirectory = APP_PRIVATE_ROOT;
         if (!is_dir($privateDirectory) && !mkdir($privateDirectory, 0700, true) && !is_dir($privateDirectory)) {

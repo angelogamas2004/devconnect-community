@@ -1078,19 +1078,42 @@ function output_private_image(string $directoryName, string $storedName, string 
         exit('Image not found.');
     }
 
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+
     $directory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . $directoryName;
-    $resolvedFile = private_storage_resolve_file($directory, $storedName);
-    if ($resolvedFile === false) {
-        http_response_code(404);
-        exit('Image not found.');
+    $imageContents = null;
+    if (private_storage_is_database()) {
+        $imageContents = file_get_contents($directory . DIRECTORY_SEPARATOR . $storedName);
+        if ($imageContents === false) {
+            http_response_code(404);
+            exit('Image not found.');
+        }
+        $contentLength = strlen($imageContents);
+    } else {
+        $resolvedFile = private_storage_resolve_file($directory, $storedName);
+        if ($resolvedFile === false) {
+            http_response_code(404);
+            exit('Image not found.');
+        }
+        $contentLength = filesize($resolvedFile);
+        if ($contentLength === false) {
+            http_response_code(404);
+            exit('Image not found.');
+        }
     }
 
     header('Content-Type: ' . $mimeType);
     header('Content-Disposition: inline');
-    header('Content-Length: ' . (string) filesize($resolvedFile));
+    header('Content-Length: ' . (string) $contentLength);
     header('Cache-Control: private, no-store');
     header('X-Content-Type-Options: nosniff');
-    readfile($resolvedFile);
+    if ($imageContents !== null) {
+        echo $imageContents;
+    } else {
+        readfile($resolvedFile);
+    }
     exit;
 }
 
@@ -1152,14 +1175,27 @@ function output_private_video(string $directoryName, string $storedName, string 
         exit('Video not found.');
     }
 
-    $directory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . $directoryName;
-    $resolvedFile = private_storage_resolve_file($directory, $storedName);
-    if ($resolvedFile === false) {
-        http_response_code(404);
-        exit('Video not found.');
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
     }
 
-    $fileSize = filesize($resolvedFile);
+    $directory = APP_PRIVATE_ROOT . DIRECTORY_SEPARATOR . $directoryName;
+    $videoContents = null;
+    if (private_storage_is_database()) {
+        $videoContents = file_get_contents($directory . DIRECTORY_SEPARATOR . $storedName);
+        if ($videoContents === false) {
+            http_response_code(404);
+            exit('Video not found.');
+        }
+        $fileSize = strlen($videoContents);
+    } else {
+        $resolvedFile = private_storage_resolve_file($directory, $storedName);
+        if ($resolvedFile === false) {
+            http_response_code(404);
+            exit('Video not found.');
+        }
+        $fileSize = filesize($resolvedFile);
+    }
     if ($fileSize === false || $fileSize < 1) {
         http_response_code(404);
         exit('Video not found.');
@@ -1196,13 +1232,16 @@ function output_private_video(string $directoryName, string $storedName, string 
         header('Content-Range: bytes ' . $start . '-' . $end . '/' . $fileSize);
     }
 
-    $handle = fopen($resolvedFile, 'rb');
-    if ($handle === false || fseek($handle, $start) !== 0) {
-        if (is_resource($handle)) {
-            fclose($handle);
+    $handle = null;
+    if ($videoContents === null) {
+        $handle = fopen($resolvedFile, 'rb');
+        if ($handle === false || fseek($handle, $start) !== 0) {
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
+            http_response_code(404);
+            exit('Video not found.');
         }
-        http_response_code(404);
-        exit('Video not found.');
     }
     header('Content-Type: ' . $mimeType);
     header('Content-Disposition: inline');
@@ -1211,15 +1250,28 @@ function output_private_video(string $directoryName, string $storedName, string 
     header('Cache-Control: private, no-store');
     header('X-Content-Type-Options: nosniff');
     $remaining = $end - $start + 1;
-    while ($remaining > 0 && !feof($handle)) {
-        $chunk = fread($handle, min(8192, $remaining));
-        if ($chunk === false || $chunk === '') {
-            break;
+    if ($videoContents !== null) {
+        $offset = $start;
+        while ($remaining > 0) {
+            $chunk = substr($videoContents, $offset, min(8192, $remaining));
+            if ($chunk === '') {
+                break;
+            }
+            echo $chunk;
+            $offset += strlen($chunk);
+            $remaining -= strlen($chunk);
         }
-        echo $chunk;
-        $remaining -= strlen($chunk);
+    } else {
+        while ($remaining > 0 && !feof($handle)) {
+            $chunk = fread($handle, min(8192, $remaining));
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+            echo $chunk;
+            $remaining -= strlen($chunk);
+        }
+        fclose($handle);
     }
-    fclose($handle);
     exit;
 }
 
@@ -1361,7 +1413,7 @@ function render_shell(string $title, string $content, string $activePage = 'dash
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self';">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net;">
         <title><?= htmlspecialchars($title, ENT_QUOTES, 'UTF-8'); ?></title>
         <link rel="icon" href="<?= htmlspecialchars($appBasePath . '/favicon.ico?v=' . (int) filemtime(APP_ROOT . '/favicon.ico'), ENT_QUOTES, 'UTF-8'); ?>" sizes="any">
         <link rel="icon" type="image/png" sizes="32x32" href="<?= htmlspecialchars($appBasePath . '/assets/images/favicon-32.png?v=' . (int) filemtime(APP_ROOT . '/assets/images/favicon-32.png'), ENT_QUOTES, 'UTF-8'); ?>">
@@ -1859,6 +1911,9 @@ if (isset($_GET['ajax']) && in_array($page, ['messages', 'help-center'], true)) 
         echo json_encode(['error' => 'Forbidden']);
         exit;
     }
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
 
     $conversationId = (int) ($_GET['conversation_id'] ?? 0);
     $conversations = get_conversation_list($page === 'help-center');
@@ -1887,10 +1942,6 @@ if (isset($_GET['ajax']) && in_array($page, ['messages', 'help-center'], true)) 
     $latestUnread = $unreadMessages + $unreadHelpCenterMessages > 0
         ? get_latest_unread_conversation_route($user)
         : ['id' => 0, 'page' => 'messages'];
-    if (session_status() === PHP_SESSION_ACTIVE) {
-        session_write_close();
-    }
-
     echo json_encode([
         'messages' => $messages,
         'unread_count' => $unreadMessages + $unreadHelpCenterMessages,

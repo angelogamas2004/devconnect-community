@@ -510,8 +510,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     unreadPollInProgress = false;
                 });
         };
-        pollUnreadMessages();
-        window.setInterval(pollUnreadMessages, 5000);
+        window.setInterval(pollUnreadMessages, 30000);
         return;
     }
 
@@ -689,8 +688,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 conversationPollInProgress = false;
             });
     };
-    pollConversation();
-    window.setInterval(pollConversation, 5000);
+    window.setInterval(pollConversation, 15000);
 
     const composer = document.querySelector('.chat-composer textarea');
     if (composer) {

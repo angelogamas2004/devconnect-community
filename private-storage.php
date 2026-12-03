@@ -181,32 +181,51 @@ class DatabasePrivateStorageStream
         $operation = $matches[1];
         $this->readable = $operation === 'r' || isset($matches[2]);
         $this->writable = $operation !== 'r' || isset($matches[2]);
-        $exists = self::rowExists('app_private_files', $path);
-        if (($operation === 'r' && !$exists) || ($operation === 'x' && $exists)) {
-            return false;
-        }
-
         $parent = dirname(str_replace('/', DIRECTORY_SEPARATOR, $path));
-        if ($parent !== '.' && !self::rowExists('app_private_directories', str_replace(DIRECTORY_SEPARATOR, '/', $parent))) {
-            return false;
-        }
-
+        $parent = str_replace(DIRECTORY_SEPARATOR, '/', $parent);
         $pdo = get_db();
-        if ($operation === 'x') {
-            $reserve = get_db()->prepare('INSERT IGNORE INTO app_private_files (path, content) VALUES (?, ?)');
-            $reserve->execute([$path, '']);
-            if ($reserve->rowCount() !== 1) {
+
+        if ($operation === 'r') {
+            $stmt = $parent === '.'
+                ? $pdo->prepare('SELECT content FROM app_private_files WHERE path = ? LIMIT 1')
+                : $pdo->prepare(
+                    'SELECT f.content FROM app_private_files f
+                     INNER JOIN app_private_directories d ON d.path = ?
+                     WHERE f.path = ? LIMIT 1'
+                );
+            $stmt->execute($parent === '.' ? [$path] : [$parent, $path]);
+            $contents = $stmt->fetchColumn();
+            if ($contents === false) {
                 return false;
             }
-        }
 
-        if ($exists && $operation !== 'w' && $operation !== 'x') {
-            $stmt = $pdo->prepare('SELECT content FROM app_private_files WHERE path = ? LIMIT 1');
-            $stmt->execute([$path]);
-            $contents = $stmt->fetchColumn();
-            $this->buffer = $contents === false ? '' : (string) $contents;
+            $this->buffer = (string) $contents;
+            $exists = true;
         } else {
-            $this->buffer = '';
+            $exists = self::rowExists('app_private_files', $path);
+            if ($operation === 'x' && $exists) {
+                return false;
+            }
+            if ($parent !== '.' && !self::rowExists('app_private_directories', $parent)) {
+                return false;
+            }
+
+            if ($operation === 'x') {
+                $reserve = $pdo->prepare('INSERT IGNORE INTO app_private_files (path, content) VALUES (?, ?)');
+                $reserve->execute([$path, '']);
+                if ($reserve->rowCount() !== 1) {
+                    return false;
+                }
+            }
+
+            if ($exists && $operation !== 'w' && $operation !== 'x') {
+                $stmt = $pdo->prepare('SELECT content FROM app_private_files WHERE path = ? LIMIT 1');
+                $stmt->execute([$path]);
+                $contents = $stmt->fetchColumn();
+                $this->buffer = $contents === false ? '' : (string) $contents;
+            } else {
+                $this->buffer = '';
+            }
         }
 
         $this->path = $path;
