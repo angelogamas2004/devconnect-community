@@ -1067,7 +1067,7 @@ function store_private_image_upload(string $fieldName, string $directoryName): a
     return ['path' => $storedName, 'mime' => $mimeType];
 }
 
-function output_private_image(string $directoryName, string $storedName, string $mimeType): void
+function output_private_image(string $directoryName, string $storedName, string $mimeType, bool $allowBrowserCache = false): void
 {
     if (
         !preg_match('/^[a-f0-9]{64}\.bin$/D', $storedName)
@@ -1107,7 +1107,7 @@ function output_private_image(string $directoryName, string $storedName, string 
     header('Content-Type: ' . $mimeType);
     header('Content-Disposition: inline');
     header('Content-Length: ' . (string) $contentLength);
-    header('Cache-Control: private, no-store');
+    header('Cache-Control: ' . ($allowBrowserCache ? 'private, max-age=300' : 'private, no-store'));
     header('X-Content-Type-Options: nosniff');
     if ($imageContents !== null) {
         echo $imageContents;
@@ -1458,7 +1458,7 @@ function render_shell(string $title, string $content, string $activePage = 'dash
                     <div class="sidebar-card">
                         <a class="sidebar-profile-link" href="<?= htmlspecialchars($appBasePath . '/index.php?page=profile', ENT_QUOTES, 'UTF-8'); ?>" aria-label="Open your profile">
                             <?php if (!empty($user['profile_photo_path']) && !empty($user['profile_photo_mime'])): ?>
-                                <img class="sidebar-profile-photo" src="<?= htmlspecialchars($appBasePath . '/index.php?page=profile-photo', ENT_QUOTES, 'UTF-8'); ?>" alt="">
+                                <img class="sidebar-profile-photo" src="<?= htmlspecialchars($appBasePath . '/index.php?' . http_build_query(['page' => 'profile-photo', 'user_id' => (int) $user['id']]), ENT_QUOTES, 'UTF-8'); ?>" alt="">
                             <?php else: ?>
                                 <span class="sidebar-profile-photo sidebar-profile-fallback"><?= htmlspecialchars(strtoupper(substr((string) $user['first_name'], 0, 1)), ENT_QUOTES, 'UTF-8'); ?></span>
                             <?php endif; ?>
@@ -1654,7 +1654,7 @@ if ($page === 'tf-profile-photo') {
         http_response_code(404);
         exit('Image not found.');
     }
-    output_private_image('tf-student-profile-photos', (string) $profilePhoto['profile_photo_path'], (string) $profilePhoto['profile_photo_mime']);
+    output_private_image('tf-student-profile-photos', (string) $profilePhoto['profile_photo_path'], (string) $profilePhoto['profile_photo_mime'], true);
 }
 if ($page === 'student-profile-photo') {
     require_login();
@@ -1679,7 +1679,7 @@ if ($page === 'student-profile-photo') {
         http_response_code(404);
         exit('Image not found.');
     }
-    output_private_image('tf-student-profile-photos', (string) $profilePhoto['profile_photo_path'], (string) $profilePhoto['profile_photo_mime']);
+    output_private_image('tf-student-profile-photos', (string) $profilePhoto['profile_photo_path'], (string) $profilePhoto['profile_photo_mime'], true);
 }
 if ($page === 'student-cover-photo') {
     require_login();
@@ -1763,7 +1763,7 @@ if ($page === 'profile-photo') {
         http_response_code(404);
         exit('Image not found.');
     }
-    output_private_image('tf-student-profile-photos', (string) $profilePhoto['profile_photo_path'], (string) $profilePhoto['profile_photo_mime']);
+    output_private_image('tf-student-profile-photos', (string) $profilePhoto['profile_photo_path'], (string) $profilePhoto['profile_photo_mime'], true);
 }
 if ($page === 'tf-payment-qr') {
     require_login();
@@ -4678,7 +4678,10 @@ switch ($page) {
         }
         $isStudentAccount = in_array($user['role'] ?? '', ['student', 'tf_student'], true);
         $csrf = htmlspecialchars(csrf_token(), ENT_QUOTES, 'UTF-8');
-        $profilePhotoUrl = app_base_path() . '/index.php?page=profile-photo';
+        $profilePhotoUrl = app_base_path() . '/index.php?' . http_build_query([
+            'page' => 'profile-photo',
+            'user_id' => (int) $user['id'],
+        ]);
         $profilePhotoPreview = !empty($user['profile_photo_path']) && !empty($user['profile_photo_mime'])
             ? '<img class="profile-edit-avatar" src="' . htmlspecialchars($profilePhotoUrl, ENT_QUOTES, 'UTF-8') . '" alt="Current profile photo">'
             : '<span class="profile-edit-avatar profile-facebook-avatar-fallback" aria-hidden="true">'
